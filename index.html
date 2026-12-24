@@ -921,21 +921,30 @@
         let jenis = "";
         let nominal = 0;
 
-        if (idxKredit !== -1 || idxDebet !== -1) {
+              if (idxKredit !== -1 || idxDebet !== -1) {
           let valCr = 0, valDb = 0;
 
-          if (idxKredit !== -1) {
-            const maxCr = (idxSaldo > idxKredit) ? idxSaldo : ((idxDebet > idxKredit) ? idxDebet : idxKredit + 2);
-            for (let c = idxKredit; c < Math.min(r.length, maxCr); c++) {
+          // Deteksi kolom merged (khas e-Statement Mandiri)
+          const isMergedHeader = (idxKredit !== -1 && idxDebet !== -1) && (Math.abs(idxDebet - idxKredit) > 1 || (idxSaldo - idxDebet) > 1);
+
+          if (isMergedHeader) {
+            // Pada e-Statement Mandiri: Dana Masuk di kiri (sebelum idxDebet), Dana Keluar mulai dari idxDebet sampai sebelum Saldo
+            for (let c = idxKredit; c < idxDebet; c++) {
               const n = bersihkanAngkaUniversal(r[c]);
               if (n !== 0) { valCr = Math.abs(n); break; }
             }
-          }
-          if (idxDebet !== -1) {
-            const maxDb = (idxKredit > idxDebet) ? idxKredit : ((idxSaldo > idxDebet) ? idxSaldo : idxDebet + 2);
-            for (let c = idxDebet; c < Math.min(r.length, maxDb); c++) {
+            const batasKananDb = idxSaldo > idxDebet ? idxSaldo : idxDebet + 4;
+            for (let c = idxDebet; c < Math.min(r.length, batasKananDb); c++) {
               const n = bersihkanAngkaUniversal(r[c]);
               if (n !== 0) { valDb = Math.abs(n); break; }
+            }
+          } else {
+            // Kolom normal bersebelahan (BSI, BRI, BNI, BJB, Muamalat)
+            if (idxKredit !== -1 && r[idxKredit] !== undefined) {
+              valCr = Math.abs(bersihkanAngkaUniversal(r[idxKredit]));
+            }
+            if (idxDebet !== -1 && r[idxDebet] !== undefined) {
+              valDb = Math.abs(bersihkanAngkaUniversal(r[idxDebet]));
             }
           }
 
