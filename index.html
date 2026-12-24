@@ -866,95 +866,83 @@
       reader.readAsArrayBuffer(file);
     }
 
-       function parsingBarisRekKoran(rows) {
+         function parsingBarisRekKoran(rows) {
       dataPreviewRek = [];
-      let idxTgl = -1, idxKet = -1, idxKredit = -1, idxDebet = -1, idxNominal = -1, idxTipe = -1;
-      let startRow = 0;
+      let idxKredit = -1, idxDebet = -1, idxTipe = -1;
+      let punyaKolomSaldo = false;
 
-      // 1. Cari baris header (maksimal 60 baris pertama)
+      // Cek sekilas apakah ada petunjuk kolom Debet/Kredit/Saldo di 60 baris pertama (opsional)
       for (let i = 0; i < Math.min(rows.length, 60); i++) {
         const r = rows[i].map(c => c.toString().toLowerCase().replace(/\s+/g, " ").trim());
-        const foundTgl = r.findIndex(c => /^(tanggal|tgl|date|waktu|posting)/.test(c) || c.includes("tanggal transaksi") || c.includes("waktu transaksi"));
-        const foundKet = r.findIndex(c => /^(keterangan|uraian|deskripsi|description|remark|berita|narasi|transaksi|detail)/.test(c));
-
-        if (foundTgl !== -1 && foundKet !== -1 && foundTgl !== foundKet) {
-          idxTgl = foundTgl;
-          idxKet = foundKet;
-          idxKredit = r.findIndex(c => /^(kredit|credit|masuk|cr)$/.test(c) || c.includes("dana masuk") || c.includes("incoming"));
-          idxDebet = r.findIndex(c => /^(debet|debit|keluar|db)$/.test(c) || c.includes("dana keluar") || c.includes("outgoing"));
-          idxNominal = r.findIndex(c => /^(nominal|amount|mutasi|jumlah|nilai)$/.test(c));
-          idxTipe = r.findIndex(c => /^(db\/cr|cr\/db|tipe|type|dk|d\/k|jenis)$/.test(c));
-          startRow = i + 1;
-          break;
+        if (r.some(c => c.includes("kredit") || c.includes("dana masuk") || c === "cr")) {
+          idxKredit = r.findIndex(c => c.includes("kredit") || c.includes("dana masuk") || c === "cr");
+        }
+        if (r.some(c => c.includes("debet") || c.includes("debit") || c.includes("dana keluar") || c === "db")) {
+          idxDebet = r.findIndex(c => c.includes("debet") || c.includes("debit") || c.includes("dana keluar") || c === "db");
+        }
+        if (r.some(c => /^(db\/cr|cr\/db|tipe|type|dk|d\/k)$/.test(c))) {
+          idxTipe = r.findIndex(c => /^(db\/cr|cr\/db|tipe|type|dk|d\/k)$/.test(c));
+        }
+        if (r.some(c => c.includes("saldo") || c.includes("balance"))) {
+          punyaKolomSaldo = true;
         }
       }
 
-      if (idxTgl === -1 || idxKet === -1) {
-        alert("Format header tidak dikenali. Pastikan file memiliki kolom Tanggal dan Keterangan/Deskripsi.");
-        return;
-      }
-
-      // 2. Proses setiap baris transaksi (tahan terhadap sel kosong/merged 25 kolom seperti BSI & Mandiri)
-      for (let i = startRow; i < rows.length; i++) {
+      // Langsung scan SEMUA baris tanpa syarat header!
+      for (let i = 0; i < rows.length; i++) {
         const r = rows[i];
         if (!r || r.length < 3) continue;
 
-        // Cari tanggal valid di kolom awal (0 s/d idxTgl + 2)
+        // 1. Cari kolom yang berisi Tanggal valid di 6 kolom pertama
         let tglFix = null;
         let colTglAktual = -1;
-        for (let c = 0; c <= Math.min(r.length - 1, idxTgl + 3); c++) {
+        for (let c = 0; c < Math.min(r.length, 6); c++) {
           const t = normalisasiTanggal(r[c]);
           if (t) { tglFix = t; colTglAktual = c; break; }
         }
+        // Jika baris tidak punya tanggal valid (misal judul, header, atau footer), lewati otomatis
         if (!tglFix) continue;
 
-        // Ambil uraian/deskripsi: cari teks terpanjang setelah tanggal (abaikan nomor referensi angka & kode bank)
+        // 2. Ambil Uraian/Deskripsi (teks terpanjang setelah tanggal, abaikan nomor referensi & nama bank)
         const kandidatKet = r.slice(colTglAktual + 1)
           .map(x => (x || "").toString().replace(/\s+/g, " ").trim())
-          .filter(x => x.length > 3 && !/^(IDR|Rp)?[\s\d.,+\-]+$/.test(x) && !/^(BSI|MANDIRI|BCA|BRI|BNI|BJB|MUAMALAT|CIMB)$/i.test(x));
+          .filter(x => x.length > 3 && !/^(IDR|Rp)?[\s\d.,+\-]+$/.test(x) && !/^(BSI|MANDIRI|BCA|BRI|BNI|BJB|MUAMALAT|CIMB|SYARIAH)$/i.test(x));
         const rawKet = kandidatKet.sort((a, b) => b.length - a.length)[0] || "";
 
-        if (!rawKet || /^(saldo awal|saldo akhir|opening balance|closing balance|total)/i.test(rawKet)) continue;
+        if (!rawKet || /^(saldo awal|saldo akhir|opening balance|closing balance|total|periode)/i.test(rawKet)) continue;
 
-        // 3. Ekstrak Nominal & Jenis (Pemasukan vs Pengeluaran)
-        let jenis = "";
-        let nominal = 0;
-
-        // Kumpulkan semua sel berisi nominal uang (mengandung koma/titik ribuan atau > 0) di sebelah kanan deskripsi
+        // 3. Kumpulkan semua sel angka nominal di sebelah kanan tanggal
         const selAngka = [];
         for (let c = colTglAktual + 1; c < r.length; c++) {
           const s = (r[c] || "").toString().trim();
-          // Abaikan nomor referensi panjang (>15 digit tanpa titik/koma)
-          if (/^\d{13,}$/.test(s)) continue;
-          if (/^(IDR|Rp)?\s*[+\-]?[\d.,]+\s*(DB|CR|D|K)?$/i.test(s) && (s.includes(",") || s.includes(".") || s.includes("-"))) {
+          // Abaikan nomor referensi/rekening panjang (>=12 digit tanpa pemisah desimal/ribuan)
+          if (/^\d{10,}$/.test(s)) continue;
+          if (/^(IDR|Rp)?\s*[+\-]?[\d.,]+\s*(DB|CR|D|K)?$/i.test(s) && /\d/.test(s)) {
             const n = bersihkanAngkaUniversal(s);
             if (n !== 0) selAngka.push({ col: c, val: n, raw: s });
           }
         }
 
-        if (selAngka.length > 0) {
-          // Cek apakah file punya kolom Saldo di paling kanan (seperti Mandiri) atau Kredit di paling kanan (seperti BSI)
-          const punyaKolomSaldo = rows[startRow - 1].some(h => h.toString().toLowerCase().includes("saldo"));
+        if (selAngka.length === 0) continue;
 
-          if (punyaKolomSaldo && selAngka.length >= 2) {
-            // Format Mandiri/BCA (angka terakhir = Saldo, angka sebelumnya = Mutasi)
-            const mut = selAngka[selAngka.length - 2];
-            nominal = Math.abs(mut.val);
-            const tipeStr = idxTipe !== -1 ? (r[idxTipe] || "").toString().toUpperCase() : "";
-            const isKeluar = mut.val < 0 || mut.raw.includes("-") || /DB|D$/i.test(mut.raw) || /^(DB|D|DEBET|DEBIT)$/i.test(tipeStr) || (idxDebet !== -1 && mut.col >= idxDebet - 1);
-            jenis = isKeluar ? "Pengeluaran" : "Pemasukan";
+        let jenis = "Pemasukan";
+        let nominal = 0;
+
+        if (punyaKolomSaldo && selAngka.length >= 2) {
+          // Format Mandiri/BCA (angka paling kanan = Saldo, angka sebelumnya = Mutasi)
+          const mut = selAngka[selAngka.length - 2];
+          nominal = Math.abs(mut.val);
+          const tipeStr = idxTipe !== -1 ? (r[idxTipe] || "").toString().toUpperCase() : "";
+          const isKeluar = mut.val < 0 || mut.raw.includes("-") || /DB|D$/i.test(mut.raw) || /^(DB|D|DEBET|DEBIT)$/i.test(tipeStr) || (idxDebet !== -1 && mut.col >= idxDebet - 1);
+          jenis = isKeluar ? "Pengeluaran" : "Pemasukan";
+        } else {
+          // Format BSI / Bank tanpa kolom Saldo (ambil angka mutasi terakhir)
+          const mut = selAngka[selAngka.length - 1];
+          nominal = Math.abs(mut.val);
+          if (idxDebet !== -1 && idxKredit !== -1) {
+            jenis = (Math.abs(mut.col - idxDebet) < Math.abs(mut.col - idxKredit)) ? "Pengeluaran" : "Pemasukan";
           } else {
-            // Format BSI (tidak ada kolom Saldo; kolom terakhir = Kredit, 1 kolom di kirinya = Debet)
-            const mut = selAngka[selAngka.length - 1];
-            nominal = Math.abs(mut.val);
-            // Bandingkan jarak posisi kolom angka terhadap header Debet vs Kredit
-            if (idxDebet !== -1 && idxKredit !== -1) {
-              const jarakDebet = Math.abs(mut.col - idxDebet);
-              const jarakKredit = Math.abs(mut.col - idxKredit);
-              jenis = (jarakDebet < jarakKredit) ? "Pengeluaran" : "Pemasukan";
-            } else {
-              jenis = (mut.val < 0 || mut.raw.includes("-")) ? "Pengeluaran" : "Pemasukan";
-            }
+            jenis = (mut.val < 0 || mut.raw.includes("-") || /DB|D$/i.test(mut.raw)) ? "Pengeluaran" : "Pemasukan";
           }
         }
 
