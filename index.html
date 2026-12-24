@@ -860,65 +860,95 @@
       reader.readAsArrayBuffer(file);
     }
 
-         function parsingBarisRekKoran(rows) {
+    function parsingBarisRekKoran(rows) {
       dataPreviewRek = [];
-      let idxTgl = -1, idxKet = -1, idxKredit = -1, idxDebet = -1;
-      let isMandiriMerged = false;
+      let isMandiri = false;
 
-      // Cari baris header (Baris 15 di BSI, Baris 16 di Mandiri)
+      // Cek apakah file Mandiri atau BSI dari 20 baris pertama
+      for (let i = 0; i < Math.min(rows.length, 25); i++) {
+        const lineStr = rows[i].join(" ").toLowerCase();
+        if (lineStr.includes("dana masuk") || lineStr.includes("e-statement") || lineStr.includes("mandiri")) {
+          isMandiri = true;
+          break;
+        }
+      }
+
+      // Cari baris header utama
       let startRow = 0;
+      let idxKredit = -1, idxDebet = -1;
       for (let i = 0; i < Math.min(rows.length, 40); i++) {
         const r = rows[i].map(c => c.toString().toLowerCase().replace(/\s+/g, " ").trim());
-        const foundTgl = r.findIndex(c => c.includes("waktu transaksi") || c.includes("tanggal") || c === "tgl");
-        const foundKet = r.findIndex(c => c.includes("deskripsi") || c.includes("keterangan") || c.includes("uraian"));
-
-        if (foundTgl !== -1 && foundKet !== -1) {
-          idxTgl = foundTgl;
-          idxKet = foundKet;
-          idxKredit = r.findIndex(c => c === "kredit" || c.includes("dana masuk") || c.includes("incoming") || c.includes("credit"));
-          idxDebet = r.findIndex(c => c === "debet" || c.includes("dana keluar") || c.includes("outgoing") || c.includes("debit"));
-          isMandiriMerged = r.some(c => c.includes("dana masuk") || c.includes("dana keluar"));
+        const hasTgl = r.some(c => c.includes("waktu transaksi") || c.includes("tanggal") || c === "tgl");
+        const hasKet = r.some(c => c.includes("deskripsi") || c.includes("keterangan") || c.includes("uraian"));
+        if (hasTgl && hasKet) {
+          idxKredit = r.findIndex(c => c === "kredit" || c.includes("dana masuk"));
+          idxDebet = r.findIndex(c => c === "debet" || c.includes("dana keluar"));
           startRow = i + 1;
           break;
         }
       }
 
-      if (idxTgl === -1 || idxKet === -1) {
-        alert("Header tidak dikenali. Pastikan file adalah mutasi BSI atau e-Statement Mandiri.");
-        return;
-      }
-
       for (let i = startRow; i < rows.length; i++) {
+        // Ambil sel yang tidak kosong atau pertahankan posisi
         const r = rows[i];
-        const rawTgl = r[idxTgl];
-        const rawKet = (r[idxKet] || "").toString().replace(/\s+/g, " ").trim();
-        if (!rawTgl || !rawKet) continue;
+        if (!r || r.length < 3) continue;
 
-        const tglFix = normalisasiTanggal(rawTgl);
+        // 1. Cari kolom pertama yang berisi tanggal valid (biasanya Kolom A di BSI, Kolom C di Mandiri)
+        let tglFix = null;
+        let colTgl = -1;
+        for (let c = 0; c < Math.min(r.length, 6); c++) {
+          const t = normalisasiTanggal(r[c]);
+          if (t) { tglFix = t; colTgl = c; break; }
+        }
         if (!tglFix) continue;
 
+        // 2. Ambil Uraian/Deskripsi (di BSI kolom terpanjang setelah tanggal; di Mandiri kolom tepat setelah tanggal)
+        let rawKet = "";
+        if (isMandiri) {
+          for (let c = colTgl + 1; c < Math.min(r.length, colTgl + 6); c++) {
+            const txt = (r[c] || "").toString().replace(/\s+/g, " ").trim();
+            if (txt.length > 2 && isNaN(Number(txt))) { rawKet = txt; break; }
+          }
+        } else {
+          // BSI: Deskripsi biasanya berada di kolom G (indeks 6) atau kolom teks terpanjang sebelum angka
+          const kandidatKet = r.slice(colTgl + 1, r.length - 1)
+            .map(x => (x || "").toString().replace(/\s+/g, " ").trim())
+            .filter(x => x.length > 3 && !/^[\d.,\-]+$/.test(x));
+          // Pilih teks yang paling panjang (Deskripsi BSI)
+          rawKet = kandidatKet.sort((a, b) => b.length - a.length)[0] || "";
+        }
+
+        if (!rawKet || /saldo awal|saldo akhir|total debet|total kredit/i.test(rawKet)) continue;
+
+        // 3. Ambil Nominal Debet & Kredit
         let jenis = "";
         let nominal = 0;
 
-        if (isMandiriMerged) {
-          // Pada e-Statement Mandiri, kolom Dana Masuk & Dana Keluar di-merge sehingga angka bisa bergeser 1-3 kolom ke kanan
-          let valCr = 0, valDb = 0;
-          for (let c = idxKredit; c < Math.min(idxDebet, r.length); c++) {
-            const n = bersihkanAngka(r[c], "ID");
-            if (n > 0) { valCr = n; break; }
-          }
-          for (let c = idxDebet; c < Math.min(r.length - 1, idxDebet + 4); c++) {
-            const n = bersihkanAngka(r[c], "ID");
-            if (n > 0) { valDb = n; break; }
-          }
+        if (!isMandiri && idxDebet !== -1 && idxKredit !== -1 && r[idxDebet] !== undefined && r[idxKredit] !== undefined) {
+          const valCr = bersihkanAngka(r[idxKredit], "EN");
+          const valDb = bersihkanAngka(r[idxDebet], "EN");
           if (valCr > 0) { jenis = "Pemasukan"; nominal = valCr; }
           else if (valDb > 0) { jenis = "Pengeluaran"; nominal = valDb; }
         } else {
-          // Format BSI (Kolom H = Debet, Kolom I = Kredit)
-          const valCr = idxKredit !== -1 ? bersihkanAngka(r[idxKredit], "EN") : 0;
-          const valDb = idxDebet !== -1 ? bersihkanAngka(r[idxDebet], "EN") : 0;
-          if (valCr > 0) { jenis = "Pemasukan"; nominal = valCr; }
-          else if (valDb > 0) { jenis = "Pengeluaran"; nominal = valDb; }
+          // Deteksi otomatis untuk Mandiri (merged cells) atau BSI jika kolom geser
+          const angkaCols = [];
+          for (let c = colTgl + 1; c < r.length; c++) {
+            const strVal = (r[c] || "").toString().trim();
+            if (/^[\d.,]+$/.test(strVal) && (strVal.includes(",") || strVal.includes("."))) {
+              const val = bersihkanAngka(strVal, isMandiri ? "ID" : "EN");
+              if (val > 0) angkaCols.push({ col: c, val: val });
+            }
+          }
+          // Di e-Statement Mandiri, kolom paling kanan adalah Saldo, dan angka sebelumnya adalah Dana Masuk / Dana Keluar
+          if (angkaCols.length >= 2) {
+            const mutasiObj = angkaCols[angkaCols.length - 2];
+            nominal = mutasiObj.val;
+            // Jika posisi kolom mendekati Dana Keluar (sebelah kanan tengah), maka Pengeluaran
+            jenis = (idxDebet !== -1 && mutasiObj.col >= idxDebet - 1) ? "Pengeluaran" : "Pemasukan";
+          } else if (angkaCols.length === 1) {
+            nominal = angkaCols[0].val;
+            jenis = "Pemasukan";
+          }
         }
 
         if (nominal <= 0) continue;
@@ -937,7 +967,6 @@
 
       renderPreviewRekKoran();
     }
-
     function bersihkanAngka(val, format = "EN") {
       if (typeof val === "number") return Math.abs(Math.round(val));
       if (!val) return 0;
@@ -955,27 +984,34 @@
       return isNaN(num) ? 0 : Math.abs(num);
     }
 
-    function normalisasiTanggal(val) {
-      if (typeof val === "number") {
-        // Format serial date Excel
+  function normalisasiTanggal(val) {
+      if (val === null || val === undefined || val === "") return null;
+      if (typeof val === "number" && val > 30000 && val < 70000) {
         const dateObj = new Date(Math.round((val - 25569) * 86400 * 1000));
-        if (isNaN(dateObj.getTime())) return null;
-        return dateObj.toISOString().split("T")[0];
+        if (!isNaN(dateObj.getTime())) return dateObj.toISOString().split("T")[0];
       }
-      const str = val.toString().trim().split(" ")[0];
-      // Cek format DD/MM/YYYY atau DD-MM-YYYY
-      const matchDMY = str.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+      const str = val.toString().replace(/\s+/g, " ").trim();
+
+      // 1. DD-MM-YYYY atau DD/MM/YYYY (contoh BSI: "01-11-2026 07.41")
+      const matchDMY = str.match(/(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
       if (matchDMY) {
         return `${matchDMY[3]}-${matchDMY[2].padStart(2, "0")}-${matchDMY[1].padStart(2, "0")}`;
       }
-      // Cek format YYYY-MM-DD atau YYYY/MM/DD
-      const matchYMD = str.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})$/);
+      // 2. YYYY-MM-DD
+      const matchYMD = str.match(/(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})/);
       if (matchYMD) {
         return `${matchYMD[1]}-${matchYMD[2].padStart(2, "0")}-${matchYMD[3].padStart(2, "0")}`;
       }
+      // 3. Teks bulan (contoh Mandiri: "01 Dec 2026 06:25:41 WIB")
+      const bulanMap = { jan:"01", feb:"02", mar:"03", apr:"04", mei:"05", may:"05", jun:"06", jul:"07", agu:"08", aug:"08", sep:"09", okt:"10", oct:"10", nov:"11", des:"12", dec:"12" };
+      const matchText = str.match(/(\d{1,2})\s+([a-zA-Z]{3,})\s+(\d{4})/);
+      if (matchText) {
+        const bKey = matchText[2].substring(0, 3).toLowerCase();
+        if (bulanMap[bKey]) return `${matchText[3]}-${bulanMap[bKey]}-${matchText[1].padStart(2, "0")}`;
+      }
       return null;
     }
-
+    
     function bersihkanAngka(val) {
       if (typeof val === "number") return val;
       if (!val) return 0;
