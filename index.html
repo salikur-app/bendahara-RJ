@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Masjid Riyadhul Jannah - Portal Transparansi Kas & Bendahara</title>
   <script src="https://tailwindcss.com"></script>
+  <script src="https://jsdelivr.net"></script>
   <link href="https://googleapis.com" rel="stylesheet">
   <style>
     body { font-family: 'Plus Jakarta Sans', sans-serif; background-color: #f4f6f4; }
@@ -66,8 +67,9 @@
             <p class="text-xs text-slate-600">Status Akses: <span id="badgeRole" class="font-bold uppercase text-emerald-700">BENDAHARA</span></p>
           </div>
         </div>
-        <div class="flex items-center gap-2">
-          <button onclick="switchTabAdmin('input')" id="tabBtnInput" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-emerald-700 text-white">+ Input Transaksi</button>
+           <div class="flex items-center gap-2 flex-wrap">
+          <button onclick="switchTabAdmin('input')" id="tabBtnInput" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-emerald-700 text-white">+ Input Manual</button>
+          <button onclick="switchTabAdmin('import')" id="tabBtnImport" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-blue-700 text-white hover:bg-blue-800">🏦 Import Rek. Koran</button>
           <button onclick="switchTabAdmin('super')" id="tabBtnSuper" class="hidden px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-800 text-amber-300">⚙️ Super Admin</button>
           <button onclick="logoutAdmin()" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-red-100 text-red-700 hover:bg-red-200">Keluar</button>
         </div>
@@ -125,6 +127,44 @@
           </div>
         </form>
       </div>
+            <!-- TAB IMPORT REKENING KORAN -->
+      <div id="adminTabImport" class="hidden p-5 space-y-4">
+        <div class="bg-blue-50 border border-blue-200 rounded-xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div>
+            <h3 class="font-bold text-sm text-blue-900">Upload Mutasi Rekening Koran Bank (.xlsx / .xls / .csv)</h3>
+            <p class="text-xs text-blue-700 mt-0.5">Otomatis mendeteksi kolom Tanggal, Uraian/Keterangan, dan Mutasi Kredit/Debet. Kamu bisa mengedit uraian & COA di tabel preview sebelum disimpan.</p>
+          </div>
+          <input type="file" id="inpFileRekKoran" accept=".xlsx,.xls,.csv" onchange="bacaFileRekKoran(event)" class="text-xs text-slate-700 file:mr-3 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-blue-700 file:text-white hover:file:bg-blue-800 cursor-pointer shrink-0">
+        </div>
+
+        <!-- AREA PREVIEW YANG BISA DIEDIT -->
+        <div id="areaPreviewRekKoran" class="hidden space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <p class="text-xs font-bold text-slate-700">Preview Mutasi (<span id="jumlahPreviewRek">0</span> baris terbaca) — Hilangkan centang jika ada baris yang tidak ingin disimpan:</p>
+            <button onclick="simpanBatchRekKoran()" id="btnSimpanBatch" class="px-5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs rounded-xl shadow transition">
+              💾 Simpan Terpilih ke Buku Bank
+            </button>
+          </div>
+
+          <div class="overflow-x-auto border border-slate-200 rounded-xl max-h-96">
+            <table class="w-full text-left border-collapse text-xs">
+              <thead class="bg-slate-100 text-slate-700 sticky top-0 z-10">
+                <tr>
+                  <th class="p-2.5 text-center"><input type="checkbox" checked onchange="toggleSemuaRek(this.checked)"></th>
+                  <th class="p-2.5">Tanggal</th>
+                  <th class="p-2.5">Jenis</th>
+                  <th class="p-2.5 min-w-[220px]">Edit Uraian / Keterangan</th>
+                  <th class="p-2.5 min-w-[200px]">Pilih Akun COA</th>
+                  <th class="p-2.5">Pos Dana</th>
+                  <th class="p-2.5 text-right">Nominal (Rp)</th>
+                </tr>
+              </thead>
+              <tbody id="tbodyPreviewRekKoran" class="divide-y divide-slate-100 bg-white"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
       <!-- TAB 2: PENGATURAN KHUSUS SUPER ADMIN -->
       <div id="adminTabSuper" class="hidden p-5 bg-slate-50 space-y-6">
         <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -617,8 +657,9 @@
       renderDashboard();
     }
 
-    function switchTabAdmin(tab) {
+       function switchTabAdmin(tab) {
       document.getElementById("adminTabInput").classList.toggle("hidden", tab !== "input");
+      document.getElementById("adminTabImport").classList.toggle("hidden", tab !== "import");
       document.getElementById("adminTabSuper").classList.toggle("hidden", tab !== "super");
     }
 
@@ -770,6 +811,219 @@
       alert(json.message);
       if (json.status === "success") muatData();
     }
+
+        // =========================================================================
+    // IMPORT REKENING KORAN & PREVIEW EDITABLE
+    // =========================================================================
+    let dataPreviewRek = [];
+
+    function bacaFileRekKoran(e) {
+      const file = e.target.files[0];
+      if (!file) return;
+
+      const reader = new FileReader();
+      reader.onload = function(evt) {
+        const data = new Uint8Array(evt.target.result);
+        const workbook = XLSX.read(data, { type: "array" });
+        const sheet = workbook.Sheets[workbook.SheetNames[0]];
+        const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: "" });
+        parsingBarisRekKoran(rows);
+      };
+      reader.readAsArrayBuffer(file);
+    }
+
+    function parsingBarisRekKoran(rows) {
+      dataPreviewRek = [];
+      let idxTgl = -1, idxKet = -1, idxKredit = -1, idxDebet = -1, idxNominal = -1, idxTipe = -1;
+
+      // Cari baris header secara otomatis (mendukung Mandiri Kopra, BSI, BRI, BCA, dll.)
+      let startRow = 0;
+      for (let i = 0; i < Math.min(rows.length, 25); i++) {
+        const r = rows[i].map(c => c.toString().toLowerCase().trim());
+        const foundTgl = r.findIndex(c => c.includes("tanggal") || c.includes("date") || c.includes("tgl") || c.includes("posting"));
+        const foundKet = r.findIndex(c => c.includes("keterangan") || c.includes("uraian") || c.includes("description") || c.includes("remark") || c.includes("berita"));
+        if (foundTgl !== -1 && foundKet !== -1) {
+          idxTgl = foundTgl;
+          idxKet = foundKet;
+          idxKredit = r.findIndex(c => c.includes("kredit") || c.includes("credit") || c.includes("masuk") || c === "cr");
+          idxDebet = r.findIndex(c => c.includes("debet") || c.includes("debit") || c.includes("keluar") || c === "db");
+          idxNominal = r.findIndex(c => c.includes("nominal") || c.includes("amount") || c.includes("mutasi") || c.includes("jumlah"));
+          idxTipe = r.findIndex(c => c === "db/cr" || c === "cr/db" || c === "tipe" || c === "type" || c === "dk");
+          startRow = i + 1;
+          break;
+        }
+      }
+
+      if (idxTgl === -1 || idxKet === -1) {
+        alert("Format header tidak dikenali otomatis. Pastikan ada kolom 'Tanggal' dan 'Keterangan/Uraian'.");
+        return;
+      }
+
+      for (let i = startRow; i < rows.length; i++) {
+        const r = rows[i];
+        const rawTgl = r[idxTgl];
+        const rawKet = (r[idxKet] || "").toString().trim();
+        if (!rawTgl || !rawKet) continue;
+
+        const tglFix = normalisasiTanggal(rawTgl);
+        if (!tglFix) continue;
+
+        let jenis = "";
+        let nominal = 0;
+
+        if (idxKredit !== -1 || idxDebet !== -1) {
+          const valCr = idxKredit !== -1 ? bersihkanAngka(r[idxKredit]) : 0;
+          const valDb = idxDebet !== -1 ? bersihkanAngka(r[idxDebet]) : 0;
+          if (valCr > 0) { jenis = "Pemasukan"; nominal = valCr; }
+          else if (valDb > 0) { jenis = "Pengeluaran"; nominal = valDb; }
+        } else if (idxNominal !== -1) {
+          const valNom = bersihkanAngka(r[idxNominal]);
+          const tipeStr = idxTipe !== -1 ? (r[idxTipe] || "").toString().toUpperCase() : "";
+          if (valNom > 0) {
+            nominal = Math.abs(valNom);
+            jenis = (tipeStr.includes("D") && !tipeStr.includes("CR")) ? "Pengeluaran" : "Pemasukan";
+          }
+        }
+
+        if (nominal <= 0) continue;
+
+        const defaultKat = (appData && appData.kategori[jenis] && appData.kategori[jenis][0]) ? appData.kategori[jenis][0] : "";
+        dataPreviewRek.push({
+          checked: true,
+          tanggal: tglFix,
+          jenis: jenis,
+          keterangan: rawKet,
+          kategori: defaultKat,
+          pos_dana: "Operasional",
+          nominal: nominal
+        });
+      }
+
+      renderPreviewRekKoran();
+    }
+    function normalisasiTanggal(val) {
+      if (typeof val === "number") {
+        // Format serial date Excel
+        const dateObj = new Date(Math.round((val - 25569) * 86400 * 1000));
+        if (isNaN(dateObj.getTime())) return null;
+        return dateObj.toISOString().split("T")[0];
+      }
+      const str = val.toString().trim().split(" ")[0];
+      // Cek format DD/MM/YYYY atau DD-MM-YYYY
+      const matchDMY = str.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+      if (matchDMY) {
+        return `${matchDMY[3]}-${matchDMY[2].padStart(2, "0")}-${matchDMY[1].padStart(2, "0")}`;
+      }
+      // Cek format YYYY-MM-DD atau YYYY/MM/DD
+      const matchYMD = str.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})$/);
+      if (matchYMD) {
+        return `${matchYMD[1]}-${matchYMD[2].padStart(2, "0")}-${matchYMD[3].padStart(2, "0")}`;
+      }
+      return null;
+    }
+
+    function bersihkanAngka(val) {
+      if (typeof val === "number") return val;
+      if (!val) return 0;
+      let str = val.toString().replace(/[^0-9.,-]/g, "");
+      if (!str) return 0;
+      // Tangani format koma desimal (.00 atau ,00 di akhir)
+      str = str.replace(/[.,]\d{2}$/, "");
+      const num = parseFloat(str.replace(/[.,]/g, ""));
+      return isNaN(num) ? 0 : num;
+    }
+
+    function renderPreviewRekKoran() {
+      const area = document.getElementById("areaPreviewRekKoran");
+      const tbody = document.getElementById("tbodyPreviewRekKoran");
+      document.getElementById("jumlahPreviewRek").textContent = dataPreviewRek.length;
+
+      if (dataPreviewRek.length === 0) {
+        area.classList.add("hidden");
+        alert("Tidak ditemukan baris transaksi mutasi yang valid pada file tersebut.");
+        return;
+      }
+
+      area.classList.remove("hidden");
+      tbody.innerHTML = dataPreviewRek.map((item, idx) => {
+        const listKat = (appData && appData.kategori[item.jenis]) ? appData.kategori[item.jenis] : [];
+        const optionsKat = listKat.map(k => `<option value="${k}" ${k === item.kategori ? "selected" : ""}>${k}</option>`).join("");
+        const badgeJenis = item.jenis === "Pemasukan" ? "bg-emerald-100 text-emerald-800" : "bg-orange-100 text-orange-800";
+
+        return `
+          <tr class="hover:bg-slate-50">
+            <td class="p-2 text-center">
+              <input type="checkbox" ${item.checked ? "checked" : ""} onchange="dataPreviewRek[${idx}].checked = this.checked">
+            </td>
+            <td class="p-2 whitespace-nowrap font-medium text-slate-700">${item.tanggal}</td>
+            <td class="p-2 whitespace-nowrap">
+              <span class="px-2 py-0.5 rounded font-bold text-[11px] ${badgeJenis}">${item.jenis}</span>
+            </td>
+            <td class="p-2">
+              <input type="text" value="${item.keterangan.replace(/"/g, '&quot;')}" oninput="dataPreviewRek[${idx}].keterangan = this.value" class="w-full px-2 py-1 border border-slate-300 rounded text-xs focus:ring-1 focus:ring-blue-600 focus:outline-none">
+            </td>
+            <td class="p-2">
+              <select onchange="dataPreviewRek[${idx}].kategori = this.value" class="w-full px-2 py-1 border border-slate-300 rounded text-xs focus:ring-1 focus:ring-blue-600 focus:outline-none">
+                ${optionsKat}
+              </select>
+            </td>
+            <td class="p-2">
+              <select onchange="dataPreviewRek[${idx}].pos_dana = this.value" class="px-2 py-1 border border-slate-300 rounded text-xs">
+                <option value="Operasional" ${item.pos_dana === "Operasional" ? "selected" : ""}>Operasional</option>
+                <option value="Pembangunan" ${item.pos_dana === "Pembangunan" ? "selected" : ""}>Pembangunan</option>
+                <option value="Sosial" ${item.pos_dana === "Sosial" ? "selected" : ""}>Sosial</option>
+              </select>
+            </td>
+            <td class="p-2 text-right whitespace-nowrap font-bold ${item.jenis === "Pemasukan" ? "text-emerald-700" : "text-orange-700"}">
+              ${formatRp(item.nominal)}
+            </td>
+          </tr>
+        `;
+      }).join("");
+    }
+
+    function toggleSemuaRek(status) {
+      dataPreviewRek.forEach(item => item.checked = status);
+      renderPreviewRekKoran();
+    }
+
+    async function simpanBatchRekKoran() {
+      const terpilih = dataPreviewRek.filter(item => item.checked);
+      if (terpilih.length === 0) {
+        return alert("Pilih minimal 1 baris transaksi untuk disimpan!");
+      }
+
+      const btn = document.getElementById("btnSimpanBatch");
+      btn.disabled = true;
+      btn.textContent = "⏳ Menyimpan ke Buku Bank...";
+
+      try {
+        const res = await fetch(WEB_APP_URL, {
+          method: "POST",
+          body: JSON.stringify({
+            action: "addBatchTransaksi",
+            pin: userPin,
+            items: terpilih
+          })
+        });
+        const json = await res.json();
+        if (json.status === "success") {
+          alert("✅ " + json.message);
+          document.getElementById("areaPreviewRekKoran").classList.add("hidden");
+          document.getElementById("inpFileRekKoran").value = "";
+          dataPreviewRek = [];
+          await muatData();
+        } else {
+          alert("❌ " + json.message);
+        }
+      } catch (err) {
+        alert("Gagal menyimpan mutasi rekening koran ke server.");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "💾 Simpan Terpilih ke Buku Bank";
+      }
+    }
+
   </script>
 </body>
 </html>
