@@ -866,83 +866,89 @@
       reader.readAsArrayBuffer(file);
     }
 
-         function parsingBarisRekKoran(rows) {
+       function parsingBarisRekKoran(rows) {
       dataPreviewRek = [];
-      let idxKredit = -1, idxDebet = -1, idxTipe = -1;
-      let punyaKolomSaldo = false;
+      let idxTgl = -1, idxKet = -1, idxKredit = -1, idxDebet = -1, idxNominal = -1, idxTipe = -1, idxSaldo = -1;
+      let startRow = 0;
 
-      // Cek sekilas apakah ada petunjuk kolom Debet/Kredit/Saldo di 60 baris pertama (opsional)
-      for (let i = 0; i < Math.min(rows.length, 60); i++) {
+      // 1. Cari baris header (Baris 15 di BSI, Baris 16 di Mandiri)
+      for (let i = 0; i < Math.min(rows.length, 40); i++) {
         const r = rows[i].map(c => c.toString().toLowerCase().replace(/\s+/g, " ").trim());
-        if (r.some(c => c.includes("kredit") || c.includes("dana masuk") || c === "cr")) {
-          idxKredit = r.findIndex(c => c.includes("kredit") || c.includes("dana masuk") || c === "cr");
-        }
-        if (r.some(c => c.includes("debet") || c.includes("debit") || c.includes("dana keluar") || c === "db")) {
-          idxDebet = r.findIndex(c => c.includes("debet") || c.includes("debit") || c.includes("dana keluar") || c === "db");
-        }
-        if (r.some(c => /^(db\/cr|cr\/db|tipe|type|dk|d\/k)$/.test(c))) {
+        const foundTgl = r.findIndex(c => /^(waktu|tanggal|tgl|date|posting)/.test(c));
+        const foundKet = r.findIndex(c => /^(deskripsi|keterangan|uraian|description|remark|berita|transaksi)/.test(c));
+
+        if (foundTgl !== -1 && foundKet !== -1 && foundTgl !== foundKet) {
+          idxTgl = foundTgl;
+          idxKet = foundKet;
+          idxKredit = r.findIndex(c => /^(kredit|credit|masuk|cr)$/.test(c) || c.includes("dana masuk"));
+          idxDebet = r.findIndex(c => /^(debet|debit|keluar|db)$/.test(c) || c.includes("dana keluar"));
+          idxNominal = r.findIndex(c => /^(nominal|amount|mutasi|jumlah|nilai)$/.test(c));
           idxTipe = r.findIndex(c => /^(db\/cr|cr\/db|tipe|type|dk|d\/k)$/.test(c));
-        }
-        if (r.some(c => c.includes("saldo") || c.includes("balance"))) {
-          punyaKolomSaldo = true;
+          idxSaldo = r.findIndex(c => c.includes("saldo") || c.includes("balance"));
+          startRow = i + 1;
+          break;
         }
       }
 
-      // Langsung scan SEMUA baris tanpa syarat header!
-      for (let i = 0; i < rows.length; i++) {
+      for (let i = startRow; i < rows.length; i++) {
         const r = rows[i];
         if (!r || r.length < 3) continue;
 
-        // 1. Cari kolom yang berisi Tanggal valid di 6 kolom pertama
+        // 1. Cari tanggal valid
         let tglFix = null;
-        let colTglAktual = -1;
-        for (let c = 0; c < Math.min(r.length, 6); c++) {
+        let colTglAktual = idxTgl !== -1 ? idxTgl : 0;
+        for (let c = 0; c <= Math.min(r.length - 1, colTglAktual + 2); c++) {
           const t = normalisasiTanggal(r[c]);
           if (t) { tglFix = t; colTglAktual = c; break; }
         }
-        // Jika baris tidak punya tanggal valid (misal judul, header, atau footer), lewati otomatis
         if (!tglFix) continue;
 
-        // 2. Ambil Uraian/Deskripsi (teks terpanjang setelah tanggal, abaikan nomor referensi & nama bank)
-        const kandidatKet = r.slice(colTglAktual + 1)
-          .map(x => (x || "").toString().replace(/\s+/g, " ").trim())
-          .filter(x => x.length > 3 && !/^(IDR|Rp)?[\s\d.,+\-]+$/.test(x) && !/^(BSI|MANDIRI|BCA|BRI|BNI|BJB|MUAMALAT|CIMB|SYARIAH)$/i.test(x));
-        const rawKet = kandidatKet.sort((a, b) => b.length - a.length)[0] || "";
-
-        if (!rawKet || /^(saldo awal|saldo akhir|opening balance|closing balance|total|periode)/i.test(rawKet)) continue;
-
-        // 3. Kumpulkan semua sel angka nominal di sebelah kanan tanggal
-        const selAngka = [];
-        for (let c = colTglAktual + 1; c < r.length; c++) {
-          const s = (r[c] || "").toString().trim();
-          // Abaikan nomor referensi/rekening panjang (>=12 digit tanpa pemisah desimal/ribuan)
-          if (/^\d{10,}$/.test(s)) continue;
-          if (/^(IDR|Rp)?\s*[+\-]?[\d.,]+\s*(DB|CR|D|K)?$/i.test(s) && /\d/.test(s)) {
-            const n = bersihkanAngkaUniversal(s);
-            if (n !== 0) selAngka.push({ col: c, val: n, raw: s });
-          }
+        // 2. Ambil Uraian/Deskripsi (utamakan kolom Deskripsi/Keterangan yang ditemukan di header)
+        let rawKet = "";
+        if (idxKet !== -1 && r[idxKet] && r[idxKet].toString().trim().length > 2) {
+          rawKet = r[idxKet].toString().replace(/\s+/g, " ").trim();
+        } else {
+          const batasKanan = idxSaldo !== -1 ? idxSaldo : r.length;
+          const kandidat = r.slice(colTglAktual + 1, batasKanan)
+            .map(x => (x || "").toString().replace(/\s+/g, " ").trim())
+            .filter(x => x.length > 3 && !/^(IDR|Rp)?[\s\d.,+\-]+$/.test(x) && !/^(BSI|MANDIRI|BCA|BRI|BNI|BJB|MUAMALAT|CIMB|Bank Syariah Indonesia)$/i.test(x));
+          rawKet = kandidat.sort((a, b) => b.length - a.length)[0] || "";
         }
 
-        if (selAngka.length === 0) continue;
+        if (!rawKet || /^(saldo awal|saldo akhir|opening balance|closing balance|total)/i.test(rawKet)) continue;
 
-        let jenis = "Pemasukan";
+        // 3. Ekstrak Debet & Kredit secara presisi
+        let jenis = "";
         let nominal = 0;
 
-        if (punyaKolomSaldo && selAngka.length >= 2) {
-          // Format Mandiri/BCA (angka paling kanan = Saldo, angka sebelumnya = Mutasi)
-          const mut = selAngka[selAngka.length - 2];
-          nominal = Math.abs(mut.val);
-          const tipeStr = idxTipe !== -1 ? (r[idxTipe] || "").toString().toUpperCase() : "";
-          const isKeluar = mut.val < 0 || mut.raw.includes("-") || /DB|D$/i.test(mut.raw) || /^(DB|D|DEBET|DEBIT)$/i.test(tipeStr) || (idxDebet !== -1 && mut.col >= idxDebet - 1);
-          jenis = isKeluar ? "Pengeluaran" : "Pemasukan";
-        } else {
-          // Format BSI / Bank tanpa kolom Saldo (ambil angka mutasi terakhir)
-          const mut = selAngka[selAngka.length - 1];
-          nominal = Math.abs(mut.val);
-          if (idxDebet !== -1 && idxKredit !== -1) {
-            jenis = (Math.abs(mut.col - idxDebet) < Math.abs(mut.col - idxKredit)) ? "Pengeluaran" : "Pemasukan";
-          } else {
-            jenis = (mut.val < 0 || mut.raw.includes("-") || /DB|D$/i.test(mut.raw)) ? "Pengeluaran" : "Pemasukan";
+        if (idxKredit !== -1 || idxDebet !== -1) {
+          let valCr = 0, valDb = 0;
+
+          if (idxKredit !== -1) {
+            const maxCr = (idxSaldo > idxKredit) ? idxSaldo : ((idxDebet > idxKredit) ? idxDebet : idxKredit + 2);
+            for (let c = idxKredit; c < Math.min(r.length, maxCr); c++) {
+              const n = bersihkanAngkaUniversal(r[c]);
+              if (n !== 0) { valCr = Math.abs(n); break; }
+            }
+          }
+          if (idxDebet !== -1) {
+            const maxDb = (idxKredit > idxDebet) ? idxKredit : ((idxSaldo > idxDebet) ? idxSaldo : idxDebet + 2);
+            for (let c = idxDebet; c < Math.min(r.length, maxDb); c++) {
+              const n = bersihkanAngkaUniversal(r[c]);
+              if (n !== 0) { valDb = Math.abs(n); break; }
+            }
+          }
+
+          if (valCr > 0) { jenis = "Pemasukan"; nominal = valCr; }
+          else if (valDb > 0) { jenis = "Pengeluaran"; nominal = valDb; }
+        } else if (idxNominal !== -1) {
+          const rawNomStr = (r[idxNominal] || "").toString().trim();
+          const valNom = bersihkanAngkaUniversal(rawNomStr);
+          const tipeStr = idxTipe !== -1 ? (r[idxTipe] || "").toString().toUpperCase().trim() : "";
+          if (valNom !== 0) {
+            nominal = Math.abs(valNom);
+            const isKeluar = valNom < 0 || rawNomStr.includes("-") || /^(DB|D|DEBET|DEBIT)$/i.test(tipeStr);
+            jenis = isKeluar ? "Pengeluaran" : "Pemasukan";
           }
         }
 
