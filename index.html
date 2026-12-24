@@ -828,34 +828,40 @@
     // =========================================================================
     let dataPreviewRek = [];
 
-       function bacaFileRekKoran(e) {
+      function bacaFileRekKoran(e) {
       const file = e.target.files[0];
       if (!file) return;
 
       const reader = new FileReader();
       reader.onload = function(evt) {
         const buffer = evt.target.result;
-        const textPreview = new TextDecoder("utf-8").decode(new Uint8Array(buffer.slice(0, 500))).toLowerCase();
+        const u8 = new Uint8Array(buffer);
+        const textCek = new TextDecoder("utf-8").decode(u8);
 
-        // Deteksi file .xls BSI Net / CMS yang format aslinya HTML Table
-        if (textPreview.includes("<html") || textPreview.includes("<table") || textPreview.includes("<!doctype")) {
-          const fullText = new TextDecoder("utf-8").decode(new Uint8Array(buffer));
-          const parser = new DOMParser();
-          const doc = parser.parseFromString(fullText, "text/html");
-          const rows = [];
+        let rows = [];
+        // Jika file adalah HTML-XLS (khas export BSI Net / BSI CMS)
+        if (/<table|<tr|<td/i.test(textCek)) {
+          const doc = new DOMParser().parseFromString(textCek, "text/html");
           doc.querySelectorAll("tr").forEach(tr => {
             const cells = [];
-            tr.querySelectorAll("th, td").forEach(td => cells.push(td.innerText.trim()));
-            if (cells.length > 0) rows.push(cells);
+            tr.querySelectorAll("th, td").forEach(td => {
+              // Bersihkan &nbsp; dan spasi berlebih
+              const cleanTxt = (td.textContent || "").replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim();
+              cells.push(cleanTxt);
+            });
+            if (cells.some(c => c !== "")) rows.push(cells);
           });
-          parsingBarisRekKoran(rows);
         } else {
-          // Format Excel murni (.xlsx / .xls biner / .csv)
-          const workbook = XLSX.read(new Uint8Array(buffer), { type: "array" });
-          const sheet = workbook.Sheets[workbook.SheetNames[0]];
-          const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: "" });
-          parsingBarisRekKoran(rows);
+          // Format Excel murni (.xlsx / .csv seperti Livin' Mandiri)
+          const workbook = XLSX.read(u8, { type: "array", raw: false });
+          for (const sheetName of workbook.SheetNames) {
+            const tempRows = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], { header: 1, defval: "" });
+            if (tempRows.length > rows.length) rows = tempRows;
+          }
         }
+
+        console.log("Baris BSI/Mandiri terbaca:", rows.length, rows.slice(12, 22));
+        parsingBarisRekKoran(rows);
       };
       reader.readAsArrayBuffer(file);
     }
