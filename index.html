@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Masjid Riyadhul Jannah - Portal Transparansi Kas & Bendahara</title>
   <script src="https://cdn.tailwindcss.com"></script>
-  <script src="xlsx.full.min.js"></script>
+  <script src="/ziswaf-rj/xlsx.full.min.js"></script>
   <link rel="icon" type="image/jpeg" href="Logo_Masjid_RJ.jpeg">
   <link id="faviconLink" rel="icon" type="image/jpeg">
   <style>
@@ -860,38 +860,41 @@
       reader.readAsArrayBuffer(file);
     }
 
-    function parsingBarisRekKoran(rows) {
+       function parsingBarisRekKoran(rows) {
       dataPreviewRek = [];
       let idxTgl = -1, idxKet = -1, idxKredit = -1, idxDebet = -1, idxNominal = -1, idxTipe = -1;
 
-      // Cari baris header secara otomatis (mendukung Mandiri Kopra, BSI, BRI, BCA, dll.)
+      // Cari baris header hingga 60 baris pertama (mendukung BSI Net/CMS, Byond, Livin', Kopra)
       let startRow = 0;
-      for (let i = 0; i < Math.min(rows.length, 25); i++) {
-        const r = rows[i].map(c => c.toString().toLowerCase().trim());
-        const foundTgl = r.findIndex(c => c.includes("tanggal") || c.includes("date") || c.includes("tgl") || c.includes("posting"));
-        const foundKet = r.findIndex(c => c.includes("keterangan") || c.includes("uraian") || c.includes("description") || c.includes("remark") || c.includes("berita"));
-        if (foundTgl !== -1 && foundKet !== -1) {
+      for (let i = 0; i < Math.min(rows.length, 60); i++) {
+        const r = rows[i].map(c => c.toString().toLowerCase().replace(/\s+/g, " ").trim());
+        const foundTgl = r.findIndex(c => c.includes("tanggal") || c.includes("tgl") || c.includes("date") || c.includes("posting") || c.includes("waktu"));
+        const foundKet = r.findIndex(c => c.includes("keterangan") || c.includes("uraian") || c.includes("deskripsi") || c.includes("description") || c.includes("remark") || c.includes("berita") || c.includes("narasi") || c.includes("transaksi"));
+
+        if (foundTgl !== -1 && foundKet !== -1 && foundTgl !== foundKet) {
           idxTgl = foundTgl;
           idxKet = foundKet;
           idxKredit = r.findIndex(c => c.includes("kredit") || c.includes("credit") || c.includes("masuk") || c === "cr");
           idxDebet = r.findIndex(c => c.includes("debet") || c.includes("debit") || c.includes("keluar") || c === "db");
-          idxNominal = r.findIndex(c => c.includes("nominal") || c.includes("amount") || c.includes("mutasi") || c.includes("jumlah"));
-          idxTipe = r.findIndex(c => c === "db/cr" || c === "cr/db" || c === "tipe" || c === "type" || c === "dk");
+          idxNominal = r.findIndex(c => c.includes("nominal") || c.includes("amount") || c.includes("mutasi") || c.includes("jumlah") || c.includes("nilai"));
+          idxTipe = r.findIndex(c => c === "db/cr" || c === "cr/db" || c === "tipe" || c === "type" || c === "dk" || c === "d/k" || c.includes("jenis"));
           startRow = i + 1;
           break;
         }
       }
 
       if (idxTgl === -1 || idxKet === -1) {
-        alert("Format header tidak dikenali otomatis. Pastikan ada kolom 'Tanggal' dan 'Keterangan/Uraian'.");
+        console.log("Debug isi 15 baris awal file:", rows.slice(0, 15));
+        alert("Format header tidak dikenali otomatis. Cek tab Console (F12) untuk melihat struktur kolom file.");
         return;
       }
 
       for (let i = startRow; i < rows.length; i++) {
         const r = rows[i];
         const rawTgl = r[idxTgl];
-        const rawKet = (r[idxKet] || "").toString().trim();
+        const rawKet = (r[idxKet] || "").toString().replace(/\s+/g, " ").trim();
         if (!rawTgl || !rawKet) continue;
+        if (rawKet.toLowerCase().includes("saldo awal") || rawKet.toLowerCase().includes("saldo akhir") || rawKet.toLowerCase().includes("opening balance")) continue;
 
         const tglFix = normalisasiTanggal(rawTgl);
         if (!tglFix) continue;
@@ -900,16 +903,22 @@
         let nominal = 0;
 
         if (idxKredit !== -1 || idxDebet !== -1) {
-          const valCr = idxKredit !== -1 ? bersihkanAngka(r[idxKredit]) : 0;
-          const valDb = idxDebet !== -1 ? bersihkanAngka(r[idxDebet]) : 0;
+          const valCr = idxKredit !== -1 ? Math.abs(bersihkanAngka(r[idxKredit])) : 0;
+          const valDb = idxDebet !== -1 ? Math.abs(bersihkanAngka(r[idxDebet])) : 0;
           if (valCr > 0) { jenis = "Pemasukan"; nominal = valCr; }
           else if (valDb > 0) { jenis = "Pengeluaran"; nominal = valDb; }
         } else if (idxNominal !== -1) {
-          const valNom = bersihkanAngka(r[idxNominal]);
-          const tipeStr = idxTipe !== -1 ? (r[idxTipe] || "").toString().toUpperCase() : "";
-          if (valNom > 0) {
+          const rawNomStr = (r[idxNominal] || "").toString().trim();
+          const valNom = bersihkanAngka(rawNomStr);
+          const tipeStr = idxTipe !== -1 ? (r[idxTipe] || "").toString().toUpperCase().trim() : "";
+
+          if (valNom !== 0) {
             nominal = Math.abs(valNom);
-            jenis = (tipeStr.includes("D") && !tipeStr.includes("CR")) ? "Pengeluaran" : "Pemasukan";
+            if (valNom < 0 || rawNomStr.startsWith("-") || tipeStr === "DB" || tipeStr === "D" || tipeStr === "DEBET" || tipeStr === "DEBIT") {
+              jenis = "Pengeluaran";
+            } else {
+              jenis = "Pemasukan";
+            }
           }
         }
 
@@ -929,6 +938,7 @@
 
       renderPreviewRekKoran();
     }
+
     function normalisasiTanggal(val) {
       if (typeof val === "number") {
         // Format serial date Excel
