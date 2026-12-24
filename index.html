@@ -860,7 +860,7 @@
           }
         }
 
-        console.log("Baris BSI/Mandiri terbaca:", rows.length, rows.slice(12, 22));
+        console.log("Isi baris 14-20:", JSON.stringify(rows.slice(14, 20)));
         parsingBarisRekKoran(rows);
       };
       reader.readAsArrayBuffer(file);
