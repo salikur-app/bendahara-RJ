@@ -860,32 +860,31 @@
       reader.readAsArrayBuffer(file);
     }
 
-       function parsingBarisRekKoran(rows) {
+         function parsingBarisRekKoran(rows) {
       dataPreviewRek = [];
-      let idxTgl = -1, idxKet = -1, idxKredit = -1, idxDebet = -1, idxNominal = -1, idxTipe = -1;
+      let idxTgl = -1, idxKet = -1, idxKredit = -1, idxDebet = -1;
+      let isMandiriMerged = false;
 
-      // Cari baris header hingga 60 baris pertama (mendukung BSI Net/CMS, Byond, Livin', Kopra)
+      // Cari baris header (Baris 15 di BSI, Baris 16 di Mandiri)
       let startRow = 0;
-      for (let i = 0; i < Math.min(rows.length, 60); i++) {
+      for (let i = 0; i < Math.min(rows.length, 40); i++) {
         const r = rows[i].map(c => c.toString().toLowerCase().replace(/\s+/g, " ").trim());
-        const foundTgl = r.findIndex(c => c.includes("tanggal") || c.includes("tgl") || c.includes("date") || c.includes("posting") || c.includes("waktu"));
-        const foundKet = r.findIndex(c => c.includes("keterangan") || c.includes("uraian") || c.includes("deskripsi") || c.includes("description") || c.includes("remark") || c.includes("berita") || c.includes("narasi") || c.includes("transaksi"));
+        const foundTgl = r.findIndex(c => c.includes("waktu transaksi") || c.includes("tanggal") || c === "tgl");
+        const foundKet = r.findIndex(c => c.includes("deskripsi") || c.includes("keterangan") || c.includes("uraian"));
 
-        if (foundTgl !== -1 && foundKet !== -1 && foundTgl !== foundKet) {
+        if (foundTgl !== -1 && foundKet !== -1) {
           idxTgl = foundTgl;
           idxKet = foundKet;
-          idxKredit = r.findIndex(c => c.includes("kredit") || c.includes("credit") || c.includes("masuk") || c === "cr");
-          idxDebet = r.findIndex(c => c.includes("debet") || c.includes("debit") || c.includes("keluar") || c === "db");
-          idxNominal = r.findIndex(c => c.includes("nominal") || c.includes("amount") || c.includes("mutasi") || c.includes("jumlah") || c.includes("nilai"));
-          idxTipe = r.findIndex(c => c === "db/cr" || c === "cr/db" || c === "tipe" || c === "type" || c === "dk" || c === "d/k" || c.includes("jenis"));
+          idxKredit = r.findIndex(c => c === "kredit" || c.includes("dana masuk") || c.includes("incoming") || c.includes("credit"));
+          idxDebet = r.findIndex(c => c === "debet" || c.includes("dana keluar") || c.includes("outgoing") || c.includes("debit"));
+          isMandiriMerged = r.some(c => c.includes("dana masuk") || c.includes("dana keluar"));
           startRow = i + 1;
           break;
         }
       }
 
       if (idxTgl === -1 || idxKet === -1) {
-        console.log("Debug isi 15 baris awal file:", rows.slice(0, 15));
-        alert("Format header tidak dikenali otomatis. Cek tab Console (F12) untuk melihat struktur kolom file.");
+        alert("Header tidak dikenali. Pastikan file adalah mutasi BSI atau e-Statement Mandiri.");
         return;
       }
 
@@ -894,7 +893,6 @@
         const rawTgl = r[idxTgl];
         const rawKet = (r[idxKet] || "").toString().replace(/\s+/g, " ").trim();
         if (!rawTgl || !rawKet) continue;
-        if (rawKet.toLowerCase().includes("saldo awal") || rawKet.toLowerCase().includes("saldo akhir") || rawKet.toLowerCase().includes("opening balance")) continue;
 
         const tglFix = normalisasiTanggal(rawTgl);
         if (!tglFix) continue;
@@ -902,24 +900,25 @@
         let jenis = "";
         let nominal = 0;
 
-        if (idxKredit !== -1 || idxDebet !== -1) {
-          const valCr = idxKredit !== -1 ? Math.abs(bersihkanAngka(r[idxKredit])) : 0;
-          const valDb = idxDebet !== -1 ? Math.abs(bersihkanAngka(r[idxDebet])) : 0;
+        if (isMandiriMerged) {
+          // Pada e-Statement Mandiri, kolom Dana Masuk & Dana Keluar di-merge sehingga angka bisa bergeser 1-3 kolom ke kanan
+          let valCr = 0, valDb = 0;
+          for (let c = idxKredit; c < Math.min(idxDebet, r.length); c++) {
+            const n = bersihkanAngka(r[c], "ID");
+            if (n > 0) { valCr = n; break; }
+          }
+          for (let c = idxDebet; c < Math.min(r.length - 1, idxDebet + 4); c++) {
+            const n = bersihkanAngka(r[c], "ID");
+            if (n > 0) { valDb = n; break; }
+          }
           if (valCr > 0) { jenis = "Pemasukan"; nominal = valCr; }
           else if (valDb > 0) { jenis = "Pengeluaran"; nominal = valDb; }
-        } else if (idxNominal !== -1) {
-          const rawNomStr = (r[idxNominal] || "").toString().trim();
-          const valNom = bersihkanAngka(rawNomStr);
-          const tipeStr = idxTipe !== -1 ? (r[idxTipe] || "").toString().toUpperCase().trim() : "";
-
-          if (valNom !== 0) {
-            nominal = Math.abs(valNom);
-            if (valNom < 0 || rawNomStr.startsWith("-") || tipeStr === "DB" || tipeStr === "D" || tipeStr === "DEBET" || tipeStr === "DEBIT") {
-              jenis = "Pengeluaran";
-            } else {
-              jenis = "Pemasukan";
-            }
-          }
+        } else {
+          // Format BSI (Kolom H = Debet, Kolom I = Kredit)
+          const valCr = idxKredit !== -1 ? bersihkanAngka(r[idxKredit], "EN") : 0;
+          const valDb = idxDebet !== -1 ? bersihkanAngka(r[idxDebet], "EN") : 0;
+          if (valCr > 0) { jenis = "Pemasukan"; nominal = valCr; }
+          else if (valDb > 0) { jenis = "Pengeluaran"; nominal = valDb; }
         }
 
         if (nominal <= 0) continue;
@@ -937,6 +936,23 @@
       }
 
       renderPreviewRekKoran();
+    }
+
+    function bersihkanAngka(val, format = "EN") {
+      if (typeof val === "number") return Math.abs(Math.round(val));
+      if (!val) return 0;
+      let str = val.toString().replace(/[^0-9.,]/g, "").trim();
+      if (!str) return 0;
+
+      if (format === "ID") {
+        // Format Mandiri: 2.500,00 -> buang desimal ,00 lalu buang titik ribuan
+        str = str.replace(/,\d{2}$/, "").replace(/\./g, "");
+      } else {
+        // Format BSI: 100,001 atau 8,068,350.00 -> buang desimal .00 lalu buang koma ribuan
+        str = str.replace(/\.\d{2}$/, "").replace(/,/g, "");
+      }
+      const num = parseInt(str, 10);
+      return isNaN(num) ? 0 : Math.abs(num);
     }
 
     function normalisasiTanggal(val) {
